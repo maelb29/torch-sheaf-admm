@@ -16,6 +16,10 @@ one dummy batch), so it follows any change in the code.
 
     # a bigger MPNN: 4x the sheaf model's parameter count
     python -m scripts.match_params minesweeper_grid_mpnn --match minesweeper_grid_sheaf --half-message --scale 4
+
+    # match a modified sheaf model (hyperparameter sweep: d_v = 32, d_e = 16)
+    python -m scripts.match_params minesweeper_grid_mpnn --match minesweeper_grid_sheaf --half-message \
+        --match-set model.agent_state_dim=32 --match-set model.message_dim=16
 """
 
 from __future__ import annotations
@@ -64,6 +68,22 @@ def dummy_batch(cfg: dict):
     return {"inputs": board[0][None].astype(np.int64), "labels": board[1][None].astype(np.int64)}
 
 
+def parse_sets(items: list[str]) -> dict:
+    """``model.key=value`` strings -> {key: value} (ints, floats and words kept as such)."""
+    import yaml
+
+    out = {}
+    for item in items:
+        key, _, value = item.partition("=")
+        key = key.strip()
+        if key.startswith("model."):
+            key = key[len("model."):]
+        if not key or "." in key or not value:
+            raise SystemExit(f"--match-set attend model.<clé>=<valeur>, reçu : {item!r}")
+        out[key] = yaml.safe_load(value)
+    return out
+
+
 def count_params(cfg: dict, model_overrides: dict | None = None) -> int:
     import torch
 
@@ -95,7 +115,11 @@ def main() -> None:
                    help="target = scale x the parameter count of --match (e.g. 4 for a bigger MPNN)")
     p.add_argument("--half-message", action="store_true",
                    help="tie d_e and the MPNN message size to d_v // 2 (paper's Maze PM: 84 / 42 / 42)")
+    p.add_argument("--match-set", action="append", default=[], metavar="model.KEY=VALUE",
+                   help="override a model setting of the --match experiment (repeatable), e.g. "
+                        "model.agent_state_dim=32")
     args = p.parse_args()
+    match_overrides = parse_sets(args.match_set)
 
     def overrides(dv: int) -> dict:
         out = {"d_v": dv}
@@ -109,7 +133,11 @@ def main() -> None:
         print(f"{name}: {count_params(load_experiment(name)):,} parameters".replace(",", " "))
     if args.match is None:
         return
-    target = int(round(args.scale * count_params(load_experiment(args.match))))
+    match_count = count_params(load_experiment(args.match), match_overrides)
+    if match_overrides:
+        shown = " ".join(f"{k}={v}" for k, v in match_overrides.items())
+        print(f"{args.match} with {shown}: {match_count:,} parameters".replace(",", " "))
+    target = int(round(args.scale * match_count))
     cfg = load_experiment(args.experiments[0])
     lo, hi = args.min_dv, args.max_dv
     while hi - lo > 1:  # the count grows with d_v: bisection
