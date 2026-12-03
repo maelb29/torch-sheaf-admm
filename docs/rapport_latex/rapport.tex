@@ -1,0 +1,134 @@
+\documentclass[10pt,a4paper,twocolumn]{article}
+\usepackage[margin=1.6cm,columnsep=0.6cm,top=1.5cm,bottom=1.6cm]{geometry}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{TeX Gyre Pagella}
+\setsansfont{Fira Sans}
+\setmathfont{Latin Modern Math}
+\usepackage{polyglossia}
+\setdefaultlanguage[autospacing=false]{french}
+\usepackage{graphicx,booktabs,xcolor,microtype}
+\usepackage[font=small,labelfont=bf,skip=3pt]{caption}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue!60!black,citecolor=black]{hyperref}
+\titleformat{\section}{\sffamily\bfseries\normalsize}{\thesection.}{0.4em}{}
+\titlespacing*{\section}{0pt}{6pt}{2pt}
+\setlength{\parskip}{1.5pt}
+\setlength{\abovedisplayskip}{3pt}\setlength{\belowdisplayskip}{3pt}
+\setlength{\abovedisplayshortskip}{2pt}\setlength{\belowdisplayshortskip}{2pt}
+\setlist{nosep,leftmargin=1.1em}
+\definecolor{cx}{HTML}{2563EB}\definecolor{cz}{HTML}{DC2626}\definecolor{cu}{HTML}{D97706}
+\newcommand{\xx}{\textcolor{cx}{x}}\newcommand{\zz}{\textcolor{cz}{z}}\newcommand{\uu}{\textcolor{cu}{u}}
+\pagestyle{empty}
+
+\begin{document}
+\twocolumn[{%
+\begin{center}
+{\sffamily\bfseries\large Coordination multi-agent par Sheaf-ADMM~: reproduction de l'article et extension au démineur}\\[3pt]
+{\small \textbf{Maël Bourhis} et \textbf{Aurélien Gruchy} — Deep Learning, MCE — décembre 2026}\\[1pt]
+{\footnotesize Code~: dépôt \texttt{torch-sheaf-admm}, branche \texttt{GRUCHY-Aurélien} \,·\, démo interactive~: \href{https://claude.ai/artifact/8x3WsWSSmCfmivL7WB1JNn}{blog du projet}}
+\end{center}\vspace{2pt}}]
+
+\section{Objectif}
+L'article \emph{Learning Multi-Agent Coordination via Sheaf-ADMM}~\cite{sheaf} apprend à coordonner des agents qui ne voient qu'une partie du problème et ne parlent qu'à leurs voisins. Il déroule l'algorithme d'optimisation distribuée ADMM~\cite{boyd} et définit l'accord entre voisins par un \emph{faisceau} sur le graphe~\cite{hansen}. Il annonce trois propriétés face à un réseau de passage de messages (MPNN) : de meilleurs résultats \emph{à nombre de paramètres égal}, une meilleure \emph{généralisation} à des instances plus grandes et une \emph{stabilité} quand on itère plus longtemps qu'à l'entraînement. Partant d'un portage PyTorch non officiel du code (\texttt{torch-sheaf-admm}), nous avons vérifié ces trois propriétés sur une tâche absente de l'article, le \textbf{démineur}, en reprenant exactement son protocole (tâche « labyrinthe »).
+
+\section{Méthode}
+\textbf{Agents et faisceau.} Chaque agent $i$ a un état privé $x_i\in\mathbb R^{d_v}$. Sur chaque arête $(i,j)$, une carte de restriction $F_{ij}\in\mathbb R^{d_e\times d_v}$ projette cet état dans un canal partagé, de dimension $d_e<d_v$. Deux voisins sont d'accord si $F_{ij}x_i=F_{ji}x_j$. Le désaccord total est $\lVert F x\rVert^2 = x^\top L_{\mathcal F}\,x$, où $L_{\mathcal F}=F^\top F$ est le laplacien du faisceau. Les cartes sont apprises, une par direction (8), et modulées par le contexte (LoRA de rang 4).
+
+\textbf{Sheaf-ADMM.} Un encodeur partagé lit la fenêtre de l'agent et produit un objectif local convexe $f_i(x)=\tfrac12x^\top D_ix+q_i^\top x+\lambda_i\lVert x\rVert_1$, borné dans une boîte. On minimise $\sum_i f_i(x_i)$ sous la contrainte d'accord du faisceau en répétant $K$ fois, pour tous les agents en parallèle :
+\begin{align*}
+\xx_i &\leftarrow \textstyle\arg\min_x f_i(x)+\frac{\rho}{2}\lVert x-\zz_i+\uu_i\rVert^2\\
+(\gamma L_{\mathcal F}+\rho I)\,\zz &= \rho\,(\xx+\uu)\\
+\uu_i &\leftarrow \uu_i+\xx_i-\zz_i
+\end{align*}
+L'étape $x$ (proposition locale) a une formule fermée : un seuillage doux, puis un bornage. L'étape $z$ (consensus, ou diffusion du faisceau) est résolue par 5~pas de gradient conjugué. L'étape $u$ accumule le désaccord qui persiste. Un décodeur lit $z_i$ et prédit « mine » ou « sûre » pour les 9 cases de la fenêtre. L'ensemble (encodeur, $F$, décodeur, $\rho$) est appris de bout en bout à travers les itérations. Comme ADMM converge vers un point fixe, $K$ joue le rôle d'un budget de calcul.
+
+\textbf{Adversaires.} Le MPNN est récurrent : messages $W_{\text{dir}}h_j$, agrégation max, mise à jour par GRU~\cite{ggnn}. Comme dans l'article, nous utilisons trois variantes. \textbf{PM} (\emph{param-matched}, $d_v{=}84$, messages 42) a le même nombre de paramètres que Sheaf-ADMM (195\,885 contre 195\,737). \textbf{CM} (\emph{comm-matched}, $d_v{=}10$, messages 5) a la même taille d'état et de canal. \textbf{4×} ($d_v{=}213$) a environ 4~fois plus de paramètres. Nous ajoutons un \textbf{PM « tours aléatoires »}, entraîné comme Sheaf-ADMM.
+
+\section{Protocole}
+\textbf{Données.} Les grilles de démineur ont une solution unique et se résolvent par déduction pure. Nous en générons 10\,000 pour l'entraînement (9×9, 10~mines) et 1\,000 pour le test. Les grilles hors distribution sont plus grandes, avec une densité de mines constante : 13×13 (1,5×), 17×17 (2×) et 33×33 (4×). Une seconde série entraîne sur 6×6.
+
+\textbf{Agents.} Comme dans le labyrinthe, chaque agent est une fenêtre 3×3, placée toutes les 2~cases, sur une grille entourée d'un anneau « hors plateau ». Ainsi toute taille impaire est découpée de la même façon (9×9 : 25~agents ; 33×33 : 289), et le même modèle s'applique à toutes les tailles.
+
+\textbf{Entraînement.} Nous reprenons les réglages du labyrinthe : $d_v{=}10$, $d_e{=}5$, $\gamma{=}5$, $\rho$ appris. $K$ est tiré dans $\mathcal U[15,40]$ pour Sheaf-ADMM, contre 40~tours fixes pour le MPNN. L'entraînement dure 50 époques (lr $3{\cdot}10^{-4}$, lots de 128, symétries de la grille). Le test se fait à $K{=}100$, avec 3~seeds par modèle, sur CPU. Le critère est le taux de grilles \emph{entièrement} résolues.
+
+\textbf{Notre contribution au code.} Nous avons écrit :
+\begin{itemize}
+\item la tâche \texttt{minesweeper\_grid} et un générateur de grilles à solution unique, avec les jeux hors distribution ;
+\item l'appariement automatique des paramètres ;
+\item des scripts qui lancent un benchmark ou un balayage en une commande et reprennent après une coupure ;
+\item un script de comparaison qui produit les courbes en fonction de $K$, la généralisation et les GIF ;
+\item des tests.
+\end{itemize}
+
+\begin{table*}[t]
+\centering\small
+\caption{Démineur, entraînement sur 9×9 : grilles entièrement résolues (\%) à $K{=}100$, moyenne ± écart-type sur 3~seeds. Colonnes : taille d'entraînement puis 1,5×, 2×, 4×.}
+\label{tab:main}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llrcccc@{}}
+\toprule
+Modèle & dimensions & paramètres & 9×9 & 13×13 & 17×17 & 33×33\\
+\midrule
+\multicolumn{7}{@{}l}{\emph{50 époques (protocole de l'article)}}\\
+\textbf{Sheaf-ADMM} & $d_v$ 10, $d_e$ 5 & 195\,737 & \textbf{83,8} ± 3,3 & \textbf{52,1} ± 6,7 & \textbf{31,0} ± 5,4 & \textbf{6,8} ± 1,1\\
+MPNN PM & $d_v$ 84, msg 42 & 195\,885 & 46,6 ± 3,6 & 14,8 ± 2,9 & 6,4 ± 2,1 & 0,1 ± 0,1\\
+MPNN PM, tours aléatoires & $d_v$ 84, msg 42 & 195\,885 & 54,2 ± 4,9 & 19,8 ± 3,3 & 8,6 ± 2,3 & 0,3 ± 0,1\\
+MPNN CM & $d_v$ 10, msg 5 & bien moins & 1,4 ± 0,8 & 0,0 & 0,0 & 0,0\\
+MPNN 4× params & $d_v$ 213, msg 106 & ≈ 783\,k & 91,0 ± 2,7 & 72,7 ± 5,4 & 51,3 ± 5,2 & 12,4 ± 2,8\\
+\midrule
+\multicolumn{7}{@{}l}{\emph{100 époques}}\\
+\textbf{Sheaf-ADMM} & $d_v$ 10, $d_e$ 5 & 195\,737 & 97,5 ± 1,2 & 85,6 ± 4,1 & 72,0 ± 7,0 & 29,0 ± 6,5\\
+MPNN PM / tours aléatoires & $d_v$ 84, msg 42 & 195\,885 & 93,1 / 95,8 & 78,1 / 82,9 & 59,7 / 66,5 & 15,5 / 20,7\\
+MPNN 4× params & $d_v$ 213, msg 106 & ≈ 783\,k & 98,6 ± 0,5 & 93,1 ± 2,2 & 83,8 ± 3,2 & 45,4 ± 7,1\\
+\midrule
+\multicolumn{7}{@{}l}{\emph{Capacité (50 époques) : Sheaf-ADMM agrandi et MPNN PM de même taille}}\\
+\textbf{Sheaf-ADMM} & $d_v$ 64, $d_e$ 32 & = MPNN $d_v$ 240 & \textbf{98,9} ± 0,1 & \textbf{92,7} ± 1,0 & \textbf{84,1} ± 1,9 & \textbf{43,2} ± 1,7\\
+MPNN PM & $d_v$ 240, msg 120 & = Sheaf $d_v$ 64 & 92,9 ± 1,6 & 77,4 ± 3,2 & 60,5 ± 5,6 & 16,4 ± 3,5\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Résultats}
+\textbf{À paramètres égaux, Sheaf-ADMM l'emporte partout} (tableau~\ref{tab:main}). En 9×9, il résout 84\,\% des grilles, contre 47\,\% pour le MPNN PM, et l'écart relatif grandit avec la taille. Le MPNN CM ne résout presque rien, comme dans l'article. La même hiérarchie se retrouve en 6×6 (Sheaf 93,7\,\%, PM 60,3\,\%). Tirer le nombre de tours au hasard aide un peu les MPNN (PM : 54\,\% ; 4× : 93\,\% en 9×9 et 16\,\% en 33×33) sans changer cette hiérarchie.
+
+\textbf{Stabilité en $K$} (figure~\ref{fig:k}). Entre $K{=}40$ et $K{=}100$, Sheaf-ADMM perd au plus 0,6~point. Le MPNN PM en perd 20, et 9 avec des tours aléatoires : la stabilité vient donc bien de la structure d'ADMM, et pas seulement de la façon d'entraîner. Seul le MPNN 4× entraîné 100 époques est presque stable. Sheaf-ADMM a aussi besoin de moins d'itérations : 8 en moyenne en 9×9 et 18 en 33×33, contre 20 et 44 pour le MPNN PM.
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{fig_k.pdf}
+\caption{Stabilité en $K$ (9×9, 50 époques, 3 seeds). Sheaf-ADMM reste au même niveau au-delà des 40 itérations d'entraînement ; tous les MPNN se dégradent.}
+\label{fig:k}
+\end{figure}
+
+\textbf{Durée d'entraînement et capacité.} À 100 époques, le MPNN PM rattrape une bonne part de son retard en 9×9 (93 contre 97,5\,\%), mais pas sur les grandes grilles (15 contre 29\,\% en 33×33). Le MPNN 4× dépasse alors le Sheaf-ADMM de base, qui manquait de capacité : avec $d_v{=}64$, Sheaf-ADMM atteint 98,9\,\% en 9×9 et 43\,\% en 33×33 dès 50 époques, contre 16\,\% pour le MPNN de même taille (tableau~\ref{tab:main}). Augmenter $d_v$ aide toujours, comme dans l'annexe~E de l'article. Le paramètre $\gamma$ compte moins : un consensus plus souple ($\gamma{=}2$) fait perdre 5~points en 9×9 (78,8 contre 83,8\,\%), un consensus plus strict ($\gamma{=}10$) en gagne 2,4, dans le bruit.
+
+\textbf{Au meilleur de chacun} (figure~\ref{fig:scal}). Nous avons agrandi chaque modèle jusqu'au plateau (100 époques, une seed par nouveau palier). En 33×33, Sheaf-ADMM plafonne à 64\,\% dès $d_v{=}64$ (961\,k paramètres) ; $d_v{=}128$ n'apporte rien. Le MPNN n'atteint 63\,\% qu'à $d_v{=}512$ (3,9\,M), soit 4 fois plus de paramètres, et progresse encore légèrement. À taille égale, Sheaf-ADMM reste devant sur toute la courbe (56 contre 32\,\% à 505\,k). Les plafonds se valent : l'avantage de Sheaf-ADMM est un avantage d'efficacité et de stabilité, pas de niveau maximal.
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{fig_scal.pdf}
+\caption{Courbe d'échelle (100 époques, test 33×33). Le chiffre est le $d_v$ du modèle ; points pleins : 3 seeds, vides : une seed.}
+\label{fig:scal}
+\end{figure}
+
+\section{Discussion et limites}
+Les trois propriétés annoncées par l'article se retrouvent sur le démineur : supériorité à paramètres égaux, généralisation (jusqu'à 4× la taille d'entraînement) et stabilité en $K$. Le démineur s'y prête bien : les fenêtres 3×3 se recouvrent, et presque toute déduction exige de combiner l'information de plusieurs agents. La structure de consensus d'ADMM correspond alors exactement au problème.
+
+\textbf{Limites.}
+\begin{itemize}
+\item Il y a 3~seeds par configuration, sur CPU.
+\item Les réglages viennent du labyrinthe ; seuls $d_v$ et $\gamma$ ont été explorés.
+\item La généralisation à 4× reste partielle (29 à 64\,\% selon la taille du modèle), comme dans l'article (4,5\,\% sur le labyrinthe).
+\item Les paliers de la courbe d'échelle n'ont qu'une seed, et le MPNN progressait encore au dernier.
+\end{itemize}
+
+\textbf{Pistes.} Agrandir les fenêtres (5×5) pour mesurer la part de l'avantage qui vient du besoin de communiquer, et refaire les ablations de l'article (sans LoRA, sans terme $\ell_1$) sur le démineur.
+
+{\footnotesize
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{sheaf} J. Seely, B. Cupiał, L. Jones. Learning multi-agent coordination via Sheaf-ADMM. \emph{ICML}, 2026. arXiv:2605.31005.
+\bibitem{boyd} S. Boyd, N. Parikh, E. Chu, B. Peleato, J. Eckstein. Distributed optimization and statistical learning via ADMM. \emph{Found. Trends Mach. Learn.}, 2011.
+\bibitem{hansen} J. Hansen, R. Ghrist. Toward a spectral theory of cellular sheaves. \emph{J. Appl. Comput. Topol.}, 2019.
+\bibitem{ggnn} Y. Li, D. Tarlow, M. Brockschmidt, R. Zemel. Gated graph sequence neural networks. \emph{ICLR}, 2016.
+\end{thebibliography}}
+\end{document}
