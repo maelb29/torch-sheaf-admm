@@ -123,6 +123,20 @@ def board_metrics(probs: np.ndarray, inputs: np.ndarray, labels: np.ndarray) -> 
     }
 
 
+def pick_solved(probs, inputs, labels, k, start, size):
+    """First board (from ``start`` on, else from 0) solved after ``k`` iterations."""
+    hidden, mines = inputs == HIDDEN, labels == MINE
+    ok = ((((probs[k - 1] > 0.5) & hidden) == mines) | ~hidden).all(-1)
+    solved = np.flatnonzero(ok)
+    later = solved[solved >= start]
+    if len(later):
+        return int(later[0])
+    if len(solved):
+        return int(solved[0])
+    print(f"{size}x{size}: no board solved by Sheaf-ADMM seed 0, showing board {start}")
+    return start
+
+
 # =============================================================================
 # Model side (torch): runs on the user's machine
 # =============================================================================
@@ -616,8 +630,10 @@ def build_report(res, meta, out_dir: Path, fps: int) -> None:
                 prev = (probs[i - 1] > 0.5) & (inputs == HIDDEN) if i > 0 else None
                 draw_board(ax, inputs, s, prob=probs[i], prev_pred=prev,
                            title=f"{name}, k = {i + 1} : {board_status(probs[i], inputs, labels)}")
-            fig.suptitle(f"Démineur {s}×{s}" + (" (taille d'entraînement)" if s == train else " (hors distribution)"),
-                         fontsize=11)
+            pick = (f" — plateau n° {meta['example_index'][str(s)]}, choisi parmi ceux que Sheaf-ADMM résout"
+                    if meta.get("example_mode") == "solved" else "")
+            fig.suptitle(f"Démineur {s}×{s}" + (" (taille d'entraînement)" if s == train else " (hors distribution)")
+                         + pick, fontsize=11)
             return []
 
         anim = FuncAnimation(fig, frame, frames=kmax, blit=False)
@@ -696,6 +712,10 @@ def main() -> None:
     p.add_argument("--kmax", type=int, default=30)
     p.add_argument("--seed", type=int, default=0, help="seed of the generated boards")
     p.add_argument("--example", type=int, default=0, help="index of the board shown in figures / GIFs")
+    p.add_argument("--example-mode", choices=["index", "solved"], default="index",
+                   help="index: show board --example of each size; solved: show, for each size, the first "
+                        "board (from --example on) that the first Sheaf-ADMM seed solves at its eval K "
+                        "(falls back to --example when none is solved)")
     p.add_argument("--fps", type=int, default=3)
     p.add_argument("--allow-irregular", action="store_true",
                    help="also test sizes where the last agent overlaps its neighbour more than usual")
@@ -742,11 +762,13 @@ def main() -> None:
 
     meta = {"sizes": sizes, "models": list(runs), "kmax": args.kmax, "train_size": train,
             "train_mines": train_mines, "boards": args.boards, "mines": {}, "sources": {},
-            "examples": {}, "trajectories": {}, "agents": {},
+            "examples": {}, "example_index": {}, "example_mode": args.example_mode,
+            "trajectories": {}, "agents": {},
             "layout": (f"agents {patch}×{patch} tous les {stride} (protocole labyrinthe, anneau hors plateau)"
                        if grid_layout else f"agents {patch}×{patch} tous les {stride}")}
     res = {name: [{"seed": m.seed, "train_k": m.train_k, "eval_k": m.eval_k, "metrics": {}, "examples": {}}
                   for m in models] for name, models in runs.items()}
+    chosen = {}
     for s in sizes:
         mines = train_mines if s == train else max(1, round(density * s * s))
         x, y, source = load_boards(s, mines, args.boards, args.seed, data_dir)
@@ -754,8 +776,7 @@ def main() -> None:
         meta["sources"][str(s)] = source
         meta["agents"][str(s)] = ref.num_agents(x, y)
         ex = min(args.example, len(x) - 1)
-        meta["examples"][str(s)] = {"inputs": x[ex].tolist(), "labels": y[ex].tolist()}
-        for name, models in runs.items():
+        for name, models in runs.items():  # Sheaf-ADMM first: its seed 0 picks the example board
             for i, m in enumerate(models):
                 t0 = time.time()
                 try:
@@ -763,6 +784,8 @@ def main() -> None:
                 except Exception as err:  # e.g. a single-agent board without edges
                     print(f"[{name} seed {m.seed}] {s}x{s}: skipped ({type(err).__name__}: {err})")
                     continue
+                if args.example_mode == "solved" and name == "Sheaf-ADMM" and i == 0:
+                    ex = pick_solved(probs, x, y, min(m.eval_k, args.kmax), ex, s)
                 res[name][i]["metrics"][s] = board_metrics(probs, x, y)
                 res[name][i]["examples"][s] = probs[:, ex]
                 res[name][i]["num_params"] = m.num_params
@@ -771,6 +794,10 @@ def main() -> None:
                       f"{res[name][i]['metrics'][s]['solved'][k - 1] * 100:.1f}%  "
                       f"solved@{args.kmax} {res[name][i]['metrics'][s]['solved'][-1] * 100:.1f}%  "
                       f"({time.time() - t0:.1f}s)")
+                del probs
+        chosen[s] = ex
+        meta["example_index"][str(s)] = ex
+        meta["examples"][str(s)] = {"inputs": x[ex].tolist(), "labels": y[ex].tolist()}
         # Fig. 4 / 8: training size + the largest size with a readable number of agents
         largest = max((t for t in sizes if t <= s and meta["agents"].get(str(t), 10**9) <= args.max_traj_agents),
                       default=train)
@@ -778,11 +805,12 @@ def main() -> None:
             if s != train:
                 # same deterministic boards as the ones evaluated for that size
                 sx, sy = (x, y) if largest == s else load_boards(
-                    largest, meta["mines"][str(largest)], args.example + 1, args.seed, data_dir)[:2]
+                    largest, meta["mines"][str(largest)], chosen.get(largest, args.example) + 1,
+                    args.seed, data_dir)[:2]
                 s_traj = largest
             else:
                 sx, sy, s_traj = x, y, s
-            exi = min(args.example, len(sx) - 1)
+            exi = min(chosen.get(s_traj, args.example), len(sx) - 1)
             traj = ref.trajectory(sx[exi], sy[exi], args.kmax)
             traj["xz2"] = project_xz(traj)
             meta["trajectories"][f"{s_traj}x{s_traj}"] = traj

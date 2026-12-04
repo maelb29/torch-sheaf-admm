@@ -164,6 +164,56 @@ also exercise all ten configurations. These checks establish parity for the
 covered cases; separately initialized runs can differ because the frameworks
 use different random number generators.
 
+## Projet : Sheaf-ADMM sur le démineur (branche `GRUCHY-Aurélien`)
+
+Cette branche applique le protocole de l'article (tâche « labyrinthe ») à une nouvelle tâche, le
+**démineur**, et compare Sheaf-ADMM à des MPNN : à nombre de paramètres égal (PM), à même taille de
+canal (CM) et 4 fois plus gros. Rapport de 2 pages et démo interactive : voir le rendu Moodle.
+
+**Ajouts principaux**
+
+| Fichier | Rôle |
+|---|---|
+| `src/sheaf_admm/training/tasks.py` (`minesweeper_grid`) | agents 3×3 tous les 2, anneau « hors plateau » : toute taille impaire est découpée pareil |
+| `src/sheaf_admm/data/build_minesweeper.py` | grilles à solution unique, jeux hors distribution 1,5×, 2×, 4× |
+| `configs/experiment/minesweeper_grid_*.yaml` | réglages du labyrinthe (d_v 10, d_e 5, K ∈ [15, 40], 50 époques) |
+| `scripts/run_minesweeper_grid_benchmark.ps1` | données + tests + 8 variantes × 3 seeds, en une commande (reprise auto) |
+| `scripts/run_minesweeper_grid_sweep.ps1` | balayage d_v / γ, MPNN apparié recalculé |
+| `scripts/run_minesweeper_grid_scaling.ps1` | courbe d'échelle (chaque modèle agrandi jusqu'au plateau) |
+| `scripts/compare_minesweeper.py` | stabilité en K, généralisation, GIF (`--example-mode solved`) |
+| `scripts/match_params.py`, `scripts/count_params.py` | appariement et comptage des paramètres |
+| `scripts/summarize_runs.py` | tableau moyenne ± écart-type sur les seeds |
+| `notebooks/demo_minesweeper.ipynb` | démo : recharge les modèles, montre les 3 résultats |
+| `tests/test_minesweeper_grid.py` | tests de la tâche |
+
+**Reproduire** (PowerShell, à la racine du dépôt ; CPU suffisant)
+
+```powershell
+# 1. données 9×9 + tests + 8 variantes × 3 seeds (Sheaf-ADMM, MPNN PM/CM/4×, max/mean, tours aléatoires)
+powershell -ExecutionPolicy Bypass -File scripts\run_minesweeper_grid_benchmark.ps1 -Size 9
+# 2. stabilité en K et généralisation (exemple : Sheaf-ADMM contre MPNN PM)
+$S = { param($d) (42,123,456 | ForEach-Object { "$d/seed$_/checkpoint_best.pt" }) }
+uv run python -m scripts.compare_minesweeper --sheaf (& $S outputs/benchmark_grid_9x9/sheaf) `
+  --mpnn (& $S outputs/benchmark_grid_9x9/mpnn_pm_max) --mpnn-label "MPNN PM max" `
+  --sizes 9 13 17 25 33 --kmax 100 --out-dir comparisons/grid_9x9_mpnn_pm_max
+# 3. balayage d'hyperparamètres (d_v 32 / 64, γ 2 / 10)
+powershell -ExecutionPolicy Bypass -File scripts\run_minesweeper_grid_sweep.ps1 -Size 9 -Seeds 42,123,456
+# 4. tableau récapitulatif
+uv run python -m scripts.summarize_runs "outputs/benchmark_grid_9x9/*" "outputs/sweep_grid_9x9/*"
+```
+
+**Résultats principaux** (9×9, 50 époques, % de grilles résolues à K = 100, 3 seeds)
+
+| Modèle | 9×9 | 13×13 | 17×17 | 33×33 |
+|---|---|---|---|---|
+| Sheaf-ADMM (d_v 10) | 83,8 | 52,1 | 31,0 | 6,8 |
+| MPNN PM (même nb de paramètres) | 46,6 | 14,8 | 6,4 | 0,1 |
+| MPNN 4× params | 91,0 | 72,7 | 51,3 | 12,4 |
+| Sheaf-ADMM (d_v 64) | 98,9 | 92,7 | 84,1 | 43,2 |
+| MPNN PM de même taille (d_v 240) | 92,9 | 77,4 | 60,5 | 16,4 |
+
+Entre K = 40 et K = 100, Sheaf-ADMM perd au plus 0,6 point ; le MPNN PM en perd 20.
+
 ## Citation
 
 If you use this port, please cite the original work:
